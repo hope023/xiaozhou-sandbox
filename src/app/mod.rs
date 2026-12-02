@@ -100,6 +100,9 @@ pub struct ImageState {
     pub frames: Vec<(Arc<egui::ColorImage>, f32)>,
     pub frame_idx: usize,
     pub frame_at: std::time::Instant,
+    /// 图片浏览：1.0 = 适应窗口；滚轮缩放，中键/左键拖动平移
+    pub zoom: f32,
+    pub pan: egui::Vec2,
 }
 
 /// 视频播放状态：读字节 → 开解码器 → 每帧换纹理。
@@ -135,6 +138,8 @@ impl Default for ImageState {
             frames: Vec::new(),
             frame_idx: 0,
             frame_at: std::time::Instant::now(),
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
         }
     }
 }

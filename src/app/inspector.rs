@@ -426,6 +426,9 @@ impl App {
             self.image.texture = None;
             self.image.frames.clear();
             self.image.frame_idx = 0;
+            // 换图重置缩放/平移
+            self.image.zoom = 1.0;
+            self.image.pan = Vec2::ZERO;
             let st = Arc::clone(&self.state);
             let id = e.id.clone();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -462,14 +465,88 @@ impl App {
 
         match &self.image.texture {
             Some((tid, tex)) if *tid == e.id => {
-                let avail = ui.available_size();
-                ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-                    ui.add(
-                        egui::Image::from_texture(tex)
-                            .max_size(avail)
+                // 纹理句柄 clone 出来，渲染期间就可以自由改 self.image 的缩放状态
+                let tex = tex.clone();
+                let mut zoom = self.image.zoom;
+                let mut pan = self.image.pan;
+
+                egui::Panel::bottom("img-footer")
+                    .exact_size(38.0)
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 3)))
+                    .show(ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("滚轮缩放 · 中键拖动 · 放大后左键拖动 · 双击复位")
+                                    .size(11.0)
+                                    .color(theme::FAINT),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::ghost_button(ui, "适应").clicked() {
+                                    zoom = 1.0;
+                                    pan = Vec2::ZERO;
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!("{}%", (zoom * 100.0).round() as i32))
+                                        .size(11.5)
+                                        .color(theme::MUTED),
+                                );
+                                if widgets::ghost_button(ui, "+").clicked() {
+                                    zoom = (zoom * 1.25).min(12.0);
+                                }
+                                if widgets::ghost_button(ui, "−").clicked() {
+                                    zoom = (zoom / 1.25).max(0.15);
+                                }
+                            });
+                        });
+                    });
+
+                let view = ui.available_rect_before_wrap();
+                let src = tex.size_vec2();
+                let fit = (view.width() / src.x.max(1.0))
+                    .min(view.height() / src.y.max(1.0))
+                    .min(1.0);
+                if let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| view.contains(*p)) {
+                    let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                    if wheel.abs() > 0.001 {
+                        let old = zoom;
+                        zoom = (zoom * (wheel * 0.0015).exp()).clamp(0.15, 12.0);
+                        // 让光标下的像素留在原地（浏览器式以光标为中心缩放）
+                        let old_base = view.center() - src * fit * old / 2.0;
+                        let rel = (p - (old_base + pan)) / old;
+                        let new_base = view.center() - src * fit * zoom / 2.0;
+                        pan = p - rel * zoom - new_base;
+                    }
+                    let middle = ui.input(|i| i.pointer.button_down(egui::PointerButton::Middle));
+                    let primary = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+                    if middle || (primary && zoom > 1.05) {
+                        pan += ui.input(|i| i.pointer.delta());
+                    }
+                    if ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+                        zoom = 1.0;
+                        pan = Vec2::ZERO;
+                    }
+                }
+
+                let disp = src * fit * zoom;
+                let base = view.center() - disp / 2.0;
+                // 限制平移：整张图比视口大时至少留 32px 可见，比视口小时锁在中间
+                let lim_x = (disp.x - view.width() + 64.0).max(0.0) / 2.0;
+                let lim_y = (disp.y - view.height() + 64.0).max(0.0) / 2.0;
+                pan.x = pan.x.clamp(-lim_x, lim_x);
+                pan.y = pan.y.clamp(-lim_y, lim_y);
+                let rect = egui::Rect::from_min_size(base + pan, disp);
+
+                ui.scope(|ui| {
+                    ui.set_clip_rect(view);
+                    ui.put(
+                        rect,
+                        egui::Image::from_texture(&tex)
+                            .fit_to_exact_size(disp)
                             .corner_radius(CornerRadius::same(6)),
                     );
                 });
+                self.image.zoom = zoom;
+                self.image.pan = pan;
             }
             _ => {
                 ui.vertical_centered(|ui| {

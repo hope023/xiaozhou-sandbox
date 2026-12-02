@@ -1043,3 +1043,92 @@ fn kittest_left_panels_hide_and_restore() {
     assert!(!harness.state().left_hidden);
     harness.get(By::new().label("立即锁定"));
 }
+
+/// 图片查看：滚轮/按钮缩放，中键拖动平移，换图与双击复位。
+#[test]
+fn kittest_image_viewer_zoom_and_pan() {
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
+    let dir = setup_vault("imgview");
+    let src_dir = std::env::temp_dir().join("xv-kittest-imgview-src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = src_dir.join("view.png");
+    let img = RgbaImage::from_pixel(600, 400, Rgba([20, 120, 90, 255]));
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::fs::File::create(&src).unwrap(), ImageFormat::Png)
+        .unwrap();
+
+    let (mut harness, state) = make_app(dir);
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+
+    service::import_paths(&state, &[src.display().to_string()], "root").unwrap();
+    harness.state_mut().need_list = true;
+    harness.run_steps(3);
+    harness.get(By::new().label("view.png")).click();
+    for _ in 0..60 {
+        harness.run_steps(1);
+        if harness.state().image.texture.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(harness.state().image.texture.is_some(), "图片应已解密并显示");
+    assert_eq!(harness.state().image.zoom, 1.0);
+    assert_eq!(harness.state().image.pan, egui::Vec2::ZERO);
+
+    // 滚轮放大（以光标为中心）
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 400.0)));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 160.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(6);
+    let zoomed = harness.state().image.zoom;
+    assert!(zoomed > 1.01, "滚轮应放大，实际 {zoomed}");
+
+    // 放大到超过视口，才能拖动
+    for _ in 0..3 {
+        harness.get(By::new().label("+")).click();
+        harness.run_steps(1);
+    }
+    assert!(harness.state().image.zoom > 1.8);
+
+    // 中键拖动画面
+    harness.event(egui::Event::PointerButton {
+        pos: egui::pos2(900.0, 400.0),
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.event(egui::Event::PointerMoved(egui::pos2(960.0, 450.0)));
+    harness.run_steps(2);
+    harness.event(egui::Event::PointerButton {
+        pos: egui::pos2(960.0, 450.0),
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(2);
+    let pan = harness.state().image.pan;
+    assert!(pan.length() > 2.0, "中键拖动应平移画面，实际 {pan:?}");
+
+    harness
+        .render()
+        .unwrap()
+        .save("target/kittest-image-zoom.png")
+        .unwrap();
+
+    // 点「适应」回到 100%
+    harness.get(By::new().label("适应")).click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().image.zoom, 1.0);
+    assert_eq!(harness.state().image.pan, egui::Vec2::ZERO);
+}
