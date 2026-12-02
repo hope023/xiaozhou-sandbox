@@ -823,3 +823,223 @@ fn kittest_trash_empty_button_flow() {
 
     harness.render().unwrap().save("target/kittest-trash.png").unwrap();
 }
+
+/// 阅读模式：txt 小说分章、目录跳转、字号调节并写回设置。
+#[test]
+fn kittest_reader_mode_chapters_and_font() {
+    let dir = setup_vault("reader");
+    let (mut harness, state) = make_app(dir.clone());
+
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+    harness.get(By::new().label("立即锁定"));
+
+    // 导入一本分章小说（源文件不能放在库目录里，会被导入逻辑跳过）
+    let src_dir = std::env::temp_dir().join("xv-kittest-reader-src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = src_dir.join("novel.txt");
+    std::fs::write(
+        &src,
+        "第一章 开始\n正文一。\n\n第二章 继续\n正文二。\n",
+    )
+    .unwrap();
+    service::import_paths(&state, &[src.display().to_string()], "root").unwrap();
+    harness.state_mut().need_list = true;
+    harness.run_steps(3);
+
+    harness.get(By::new().label("novel.txt")).click();
+    harness.run_steps(3);
+    harness
+        .render()
+        .unwrap()
+        .save("target/kittest-editor-bar.png")
+        .unwrap();
+    harness.state_mut().reader_on = true;
+    harness.run_steps(4);
+
+    // 解析出两章，正文以阅读排版出现
+    {
+        let doc = harness.state().reader.doc.as_ref().expect("阅读模式应完成分章");
+        assert_eq!(doc.sections.len(), 2, "应识别两个章节");
+        assert_eq!(doc.sections[0].title, "第一章 开始");
+        assert!(doc.novel);
+    }
+    // 滚回顶部只应生效一帧，否则每帧重置 offset，正文就拖不动了
+    assert!(!harness.state().reader.scroll_top, "滚动标志进入阅读后应已复位");
+    harness.get(By::new().label("目录"));
+    assert!(
+        harness.query(By::new().label_contains("正文一")).is_some(),
+        "当前章正文应显示"
+    );
+
+    // 点目录里的第二章 → 换章
+    harness.get(By::new().label("第二章 继续")).click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().reader.cur, 1, "点目录应跳到第二章");
+    assert!(
+        harness.query(By::new().label_contains("正文二")).is_some(),
+        "换章后应显示第二章正文"
+    );
+
+    // 字号 +1 并写进加密索引里的设置
+    let before = harness.state().reader.font;
+    harness.get(By::new().label("A+")).click();
+    harness.run_steps(2);
+    let after = harness.state().reader.font;
+    assert!(after > before, "A+ 应放大字号（{before} → {after}）");
+    assert_eq!(
+        service::get_settings(&state).unwrap().reader_font_size,
+        after,
+        "字号应持久化到设置"
+    );
+
+    harness
+        .render()
+        .unwrap()
+        .save("target/kittest-reader.png")
+        .unwrap();
+}
+
+/// 阅读模式：md 的标题、加粗、列表、引用、代码块都能正常排版。
+#[test]
+fn kittest_reader_markdown_layout() {
+    let dir = setup_vault("reader-md");
+    let (mut harness, state) = make_app(dir.clone());
+
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+    harness.get(By::new().label("立即锁定"));
+
+    let src_dir = std::env::temp_dir().join("xv-kittest-reader-md-src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = src_dir.join("note.md");
+    std::fs::write(
+        &src,
+        "# 第一章\n\n这是 **加粗** 和 \u{60}行内代码\u{60}。\n\n- 列表一\n- 列表二\n\n> 一段引用\n\n\u{60}\u{60}\u{60}\nlet x = 1;\n\u{60}\u{60}\u{60}\n\n## 第一节\n正文。\n\n## 第二节\n正文。\n",
+    )
+    .unwrap();
+    service::import_paths(&state, &[src.display().to_string()], "root").unwrap();
+    harness.state_mut().need_list = true;
+    harness.run_steps(3);
+
+    harness.get(By::new().label("note.md")).click();
+    harness.run_steps(3);
+    harness.state_mut().reader_on = true;
+    harness.run_steps(4);
+
+    {
+        let doc = harness.state().reader.doc.as_ref().expect("md 应完成解析");
+        assert!(doc.markdown);
+        assert_eq!(doc.sections.len(), 3, "书名 + 两节");
+    }
+    // 正文里的 md 标记已变成排版，标签里不会再有星号和井号
+    assert!(harness.query(By::new().label_contains("这是 加粗 和")).is_some());
+    assert!(harness.query(By::new().label_contains("列表一")).is_some());
+
+    harness
+        .render()
+        .unwrap()
+        .save("target/kittest-reader-md.png")
+        .unwrap();
+}
+
+/// 阅读长章节：滚轮必须能真的把正文往下拖（回归：scroll_top 不清掉会每帧回顶）。
+#[test]
+fn kittest_reader_scrolls_long_chapter() {
+    let dir = setup_vault("reader-scroll");
+    let (mut harness, state) = make_app(dir.clone());
+
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+    harness.get(By::new().label("立即锁定"));
+
+    let src_dir = std::env::temp_dir().join("xv-kittest-reader-scroll-src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = src_dir.join("long.txt");
+    let mut text = String::from("第一章 开始\n");
+    for i in 0..120 {
+        text.push_str(&format!("第 {i} 段正文，用来把这一章撑得比一屏更长。\n"));
+    }
+    text.push_str("\n第二章 继续\n正文二。\n");
+    std::fs::write(&src, text).unwrap();
+    service::import_paths(&state, &[src.display().to_string()], "root").unwrap();
+    harness.state_mut().need_list = true;
+    harness.run_steps(3);
+
+    harness.get(By::new().label("long.txt")).click();
+    harness.run_steps(3);
+    harness.state_mut().reader_on = true;
+    harness.run_steps(4);
+
+    let before = harness.state().reader.last_offset_y;
+    assert!(before.abs() < 0.5, "刚打开时应停在顶部，实际 offset={before}");
+    harness.event(egui::Event::PointerMoved(egui::pos2(900.0, 420.0)));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -5.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run_steps(4);
+    let after = harness.state().reader.last_offset_y;
+    assert!(
+        after > before + 1.0,
+        "滚轮应让正文真的往下滚（{before} → {after}）"
+    );
+    assert!(!harness.state().reader.scroll_top, "滚动后不应再被拉回顶部");
+    harness
+        .render()
+        .unwrap()
+        .save("target/kittest-reader-scrolled.png")
+        .unwrap();
+}
+
+/// 左侧栏（导航 + 文件列表）可以整体收起，收成窄条后能一键展开。
+#[test]
+fn kittest_left_panels_hide_and_restore() {
+    let dir = setup_vault("left-rail");
+    let (mut harness, _state) = make_app(dir);
+
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+    harness.get(By::new().label("立即锁定"));
+
+    harness.get(By::new().label("隐藏左侧栏")).click();
+    harness.run_steps(3);
+    assert!(harness.state().left_hidden);
+    assert!(
+        harness.query(By::new().label("立即锁定")).is_none(),
+        "收起后导航栏不应还在"
+    );
+    assert!(
+        harness.query(By::new().label("筛选当前列表（Ctrl+K 搜全文）")).is_none(),
+        "收起后文件列表不应还在"
+    );
+    harness
+        .render()
+        .unwrap()
+        .save("target/kittest-left-hidden.png")
+        .unwrap();
+
+    harness.get(By::new().label("展开左侧栏")).click();
+    harness.run_steps(3);
+    assert!(!harness.state().left_hidden);
+    harness.get(By::new().label("立即锁定"));
+}

@@ -24,6 +24,12 @@ impl App {
                         ui.label(egui::RichText::new("小舟沙盒").size(15.0).color(theme::TEXT).strong());
                         ui.label(egui::RichText::new("已解锁").size(11.0).color(theme::ACCENT));
                     });
+                    // 收起导航 + 文件列表，给右边的正文/预览让出宽度
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::icon_button(ui, Icon::ChevronLeft, "隐藏左侧栏").clicked() {
+                            self.left_hidden = true;
+                        }
+                    });
                 });
 
                 ui.add_space(12.0);
@@ -129,6 +135,24 @@ impl App {
                     }
                     ui.add_space(6.0);
                     ui.separator();
+                });
+            });
+    }
+}
+
+impl App {
+    /// 左侧栏收起后的窄条：只留一个展开按钮，正文拿到整片宽度。
+    pub fn show_left_rail(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("left-rail")
+            .exact_size(40.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(6)))
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.vertical_centered(|ui| {
+                    if widgets::icon_button(ui, Icon::ChevronRight, "展开左侧栏").clicked() {
+                        self.left_hidden = false;
+                    }
                 });
             });
     }

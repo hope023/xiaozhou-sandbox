@@ -293,6 +293,7 @@ pub enum Icon {
     Download,
     History,
     Pin,
+    ChevronLeft,
     ChevronRight,
     X,
     Shield,
@@ -464,6 +465,10 @@ pub fn icon(p: &egui::Painter, center: egui::Pos2, kind: Icon, color: Color32, s
                 ],
                 st,
             ));
+        }
+        Icon::ChevronLeft => {
+            line((15.0, 5.5), (8.5, 12.0));
+            line((8.5, 12.0), (15.0, 18.5));
         }
         Icon::ChevronRight => {
             line((9.0, 5.5), (15.5, 12.0));

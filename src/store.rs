@@ -115,6 +115,13 @@ pub struct Settings {
     pub version_retention: String,
     pub max_versions: usize,
     pub backup: BackupSettings,
+    /// 阅读模式字号。旧索引没有这个字段，按 17 号回退。
+    #[serde(default = "default_reader_font_size")]
+    pub reader_font_size: f32,
+}
+
+fn default_reader_font_size() -> f32 {
+    17.0
 }
 
 impl Default for Settings {
@@ -124,6 +131,7 @@ impl Default for Settings {
             version_retention: "tiered".into(),
             max_versions: 200,
             backup: BackupSettings::default(),
+            reader_font_size: default_reader_font_size(),
         }
     }
 }

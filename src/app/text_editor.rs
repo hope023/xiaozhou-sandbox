@@ -1,4 +1,5 @@
-//! 文本编辑器：等宽 TextEdit + 800ms 防抖自动保存 + 4MB 截断保护 + 隐私输入切换。
+//! 文本检查器：编辑（等宽 TextEdit + 800ms 防抖自动保存）与阅读（分章、字号）两种模式。
+//! 共用 4MB 截断保护和隐私输入切换。
 
 use std::time::Instant;
 
@@ -46,8 +47,19 @@ impl App {
             if super::privacy::show(self, ui) {
                 self.exit_privacy_mode();
             }
-        } else {
-            // 普通模式：底部状态条先占位，滚动区拿剩余空间
+            return;
+        }
+
+        // 顶部：编辑/阅读切换；阅读模式下还有字号、目录和换章导航。
+        // 放在这里而不是检查器里，因为它是「文档怎么看」的工具，和哪个文件无关。
+        self.reader_bar(ui);
+        if self.reader_on {
+            self.show_reader(ui);
+            return;
+        }
+
+        {
+            // 编辑模式：底部状态条先占位，滚动区拿剩余空间
             egui::Panel::bottom("editor-footer")
                 .exact_size(40.0)
                 .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 4)))

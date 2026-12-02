@@ -10,6 +10,7 @@ mod ime_engine;
 mod inspector;
 mod lock_screen;
 mod panels;
+mod reader;
 mod sidebar;
 mod sort;
 mod statusbar;
@@ -197,6 +198,8 @@ pub struct App {
     pub entries: Vec<EntryView>,
     pub need_list: bool,
     pub filter: String,
+    /// 左侧栏（导航 + 文件列表）整体收起，给阅读/预览让出宽度
+    pub left_hidden: bool,
     /// 文件列表的排序方式（名称自然排序 / 时间 / 大小 / 类型）
     pub sort: sort::SortSpec,
     pub selected: Option<EntryView>,
@@ -216,6 +219,10 @@ pub struct App {
     pub versions_for: String,
 
     pub editor: Option<EditorState>,
+    /// 文本检查器是否处于阅读模式（仅界面偏好，不落盘）
+    pub reader_on: bool,
+    /// 阅读模式的解析缓存、章节位置、字号、目录开合
+    pub reader: reader::ReaderState,
     pub image: ImageState,
     pub video: VideoState,
     pub search: SearchUi,
@@ -289,6 +296,7 @@ impl App {
             entries: Vec::new(),
             need_list: true,
             filter: String::new(),
+            left_hidden: false,
             sort: sort::SortSpec::default(),
             selected: None,
             toast: None,
@@ -302,6 +310,8 @@ impl App {
             versions: Vec::new(),
             versions_for: String::new(),
             editor: None,
+            reader_on: false,
+            reader: reader::ReaderState::default(),
             image: ImageState::default(),
             video: VideoState::default(),
             search: SearchUi {
@@ -610,6 +620,10 @@ impl App {
         self.exit_privacy_mode();
         self.editor = None;
         self.selected = None;
+        // 阅读缓存里有分章后的明文标题，锁库必须一起清掉
+        self.reader = reader::ReaderState::default();
+        self.reader_on = false;
+        self.left_hidden = false;
         // 锁库要把页签全清掉：视频、解码线程、解密出来的画面都不该留着
         self.tabs.clear();
         self.active = 0;
@@ -1110,8 +1124,12 @@ impl eframe::App for App {
 
         if self.unlocked() {
             self.show_statusbar(ui);
-            self.show_sidebar(ui);
-            self.show_file_list(ui);
+            if self.left_hidden {
+                self.show_left_rail(ui);
+            } else {
+                self.show_sidebar(ui);
+                self.show_file_list(ui);
+            }
             self.show_right_panel(ui);
             self.show_inspector(ui);
         } else {
