@@ -9,6 +9,7 @@ mod file_list;
 mod ime_engine;
 mod inspector;
 mod lock_screen;
+mod move_dialog;
 mod panels;
 mod reader;
 mod sidebar;
@@ -213,6 +214,8 @@ pub struct App {
     pub confirm: Option<Confirm>,
     /// 批量重命名弹窗（当前文件夹）。`None` = 关闭。
     pub batch: Option<batch_rename::BatchRenameState>,
+    /// 「移动到…」弹窗。`None` = 关闭。
+    pub moving: Option<move_dialog::MoveDialog>,
 
     pub panel: Option<Panel>,
     pub settings_draft: Option<crate::store::Settings>,
@@ -307,6 +310,7 @@ impl App {
             toast: None,
             confirm: None,
             batch: None,
+            moving: None,
             panel: None,
             settings_draft: None,
             settings_capture: false,
@@ -636,6 +640,7 @@ impl App {
         self.panel = None;
         self.confirm = None;
         self.batch = None;
+        self.moving = None;
         self.invalidate_duplicates();
         self.image.texture = None;
         self.image.rx = None;
@@ -1083,6 +1088,7 @@ impl App {
         }
 
         self.show_batch_rename(ctx);
+        self.show_move_dialog(ctx);
     }
 
     /// 进入/退出隐私输入模式（系统 IME 解绑联动）。

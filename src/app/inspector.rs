@@ -128,6 +128,18 @@ impl App {
                             if widgets::icon_button(ui, Icon::Edit, "重命名").clicked() {
                                 self.begin_rename(&e.name);
                             }
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Number,
+                                "按序号改名（改成目录里下一个编号，如 001、002）",
+                            )
+                            .clicked()
+                            {
+                                self.rename_selected_to_number(&e.id);
+                            }
+                            if widgets::icon_button(ui, Icon::MoveTo, "移动到其他文件夹…").clicked() {
+                                self.open_move_dialog(e);
+                            }
                             return;
                         }
                         if widgets::icon_button(ui, Icon::Trash, "移入回收站").clicked() {
@@ -135,6 +147,18 @@ impl App {
                         }
                         if widgets::icon_button(ui, Icon::Edit, "重命名").clicked() {
                             self.begin_rename(&e.name);
+                        }
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Number,
+                            "按序号改名（改成目录里下一个编号，如 001、002，扩展名保留）",
+                        )
+                        .clicked()
+                        {
+                            self.rename_selected_to_number(&e.id);
+                        }
+                        if widgets::icon_button(ui, Icon::MoveTo, "移动到其他文件夹…").clicked() {
+                            self.open_move_dialog(e);
                         }
                         if widgets::icon_button(ui, Icon::Download, "解密导出到本地").clicked() {
                             self.export_selected();
@@ -844,6 +868,23 @@ impl App {
             }
             ui.add_space(24.0);
         });
+    }
+
+    /// 按序号改名：改成当前目录里下一个可用编号（001、002…），文件保留扩展名。
+    fn rename_selected_to_number(&mut self, id: &str) {
+        match crate::service::rename_to_next_number(&self.state, id) {
+            Ok(v) => {
+                let name = v.name.clone();
+                if self.selected.as_ref().is_some_and(|s| s.id == v.id) {
+                    self.selected = Some(v);
+                }
+                self.need_list = true;
+                // 提示里带文件名，改名后要刷一下
+                self.invalidate_duplicates();
+                self.notify(format!("已改名为「{name}」"));
+            }
+            Err(e) => self.notify(format!("按序号改名失败：{e}")),
+        }
     }
 
     fn commit_rename(&mut self, id: &str) {

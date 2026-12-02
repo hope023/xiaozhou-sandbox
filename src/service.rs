@@ -38,6 +38,8 @@ pub struct Status {
 #[derive(Serialize, Clone)]
 pub struct EntryView {
     pub id: String,
+    /// 所在文件夹 id（`root` = 根目录）。「移动到…」用它标出当前所在位置。
+    pub parent: String,
     pub name: String,
     pub kind: String,
     pub mime: String,
@@ -286,6 +288,7 @@ pub fn touch(state: &AppState) {
 fn to_view(e: &Entry) -> EntryView {
     EntryView {
         id: e.id.clone(),
+        parent: e.parent.clone(),
         name: e.name.clone(),
         kind: e.kind.clone(),
         mime: e.mime.clone(),
@@ -408,6 +411,133 @@ pub fn rename_entry(state: &AppState, id: &str, name: &str) -> Result<EntryView>
         let out = e.clone();
         v.save_index()?;
         Ok(to_view(&out))
+    })
+}
+
+/// 把条目改成「本目录里下一个可用序号」：001、002 …
+///
+/// 扫同目录（不含回收站）已有名字：文件夹看全名、文件看去掉扩展名后的主干，
+/// 取其中纯数字名的最大值往后数；补零宽度跟已有数字名一致（至少 3 位）。
+/// 文件保留扩展名（`照片.jpg` → `003.jpg`），文件夹不带扩展名；
+/// 撞上别的名字就继续往后跳，不会出现 ` (2)` 式后缀。
+pub fn rename_to_next_number(state: &AppState, id: &str) -> Result<EntryView> {
+    state.write(|v| {
+        let cur = v.index.entries.get(id).ok_or(Error::NotFound)?.clone();
+        if cur.deleted_at.is_some() {
+            return Err(Error::Msg("回收站里的条目不能改名".into()));
+        }
+        let siblings: Vec<(String, bool)> = v
+            .index
+            .entries
+            .values()
+            .filter(|e| e.parent == cur.parent && e.deleted_at.is_none())
+            .map(|e| (e.name.clone(), e.kind == "dir"))
+            .collect();
+        let ext = if cur.kind == "dir" { "" } else { split_ext(&cur.name).1 };
+        let new_name = next_numbered_name(&siblings, ext);
+        let e = v.index.entries.get_mut(id).ok_or(Error::NotFound)?;
+        e.name = new_name;
+        e.modified_at = now_ts();
+        let out = e.clone();
+        v.save_index()?;
+        Ok(to_view(&out))
+    })
+}
+
+/// 拆扩展名：最后一个「.」且不在开头才算（`.gitignore` 没有扩展名），
+/// 与批量重命名的约定一致。
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    }
+}
+
+/// 从同目录已有名字算下一个可用序号名。
+///
+/// `siblings` 是（名字, 是否文件夹）；只有「纯数字」的主干参与计数：
+/// 文件夹取全名，文件先去掉扩展名。补零宽度取已有数字名最长的那位
+/// （至少 3 位，这样目录里是 0007 时下一个是 0008 而不是 008）。
+pub fn next_numbered_name(siblings: &[(String, bool)], ext: &str) -> String {
+    let mut max = 0u64;
+    let mut width = 3usize;
+    for (name, is_dir) in siblings {
+        let stem = if *is_dir { name.as_str() } else { split_ext(name).0 };
+        if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(n) = stem.parse::<u64>() {
+            max = max.max(n);
+            width = width.max(stem.len());
+        }
+    }
+    let mut n = max.saturating_add(1);
+    loop {
+        let cand = format!("{:0width$}{}", n, ext, width = width);
+        if !siblings.iter().any(|(name, _)| name == &cand) {
+            return cand;
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// 文件夹树里的一项（「移动到…」的目标列表）。
+#[derive(Serialize, Clone)]
+pub struct FolderView {
+    pub id: String,
+    pub name: String,
+    pub parent: String,
+    /// 从根往下的显示路径，如「全部文件 / 资料 / 2024」
+    pub path: String,
+    pub depth: usize,
+}
+
+/// 全库未进回收站的文件夹，按树序展开（父在前、子随后），根永远第一项。
+pub fn list_folder_tree(state: &AppState) -> Result<Vec<FolderView>> {
+    state.read(|v| {
+        use std::collections::HashMap;
+        let mut children: HashMap<&str, Vec<&Entry>> = HashMap::new();
+        for e in v.index.entries.values() {
+            if e.kind == "dir" && e.deleted_at.is_none() {
+                children.entry(e.parent.as_str()).or_default().push(e);
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        let mut out = vec![FolderView {
+            id: "root".into(),
+            name: "全部文件".into(),
+            parent: String::new(),
+            path: "全部文件".into(),
+            depth: 0,
+        }];
+        // 深度优先展开。递归带深度上限，索引异常成环时也不会无限转下去。
+        fn walk(
+            parent: &str,
+            parent_path: &str,
+            depth: usize,
+            children: &std::collections::HashMap<&str, Vec<&Entry>>,
+            out: &mut Vec<FolderView>,
+        ) {
+            if depth > 64 {
+                return;
+            }
+            let Some(kids) = children.get(parent) else { return };
+            for e in kids {
+                let path = format!("{parent_path} / {}", e.name);
+                out.push(FolderView {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    parent: parent.to_string(),
+                    path: path.clone(),
+                    depth,
+                });
+                walk(&e.id, &path, depth + 1, children, out);
+            }
+        }
+        walk("root", "全部文件", 1, &children, &mut out);
+        Ok(out)
     })
 }
 

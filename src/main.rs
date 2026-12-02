@@ -367,6 +367,118 @@ mod tests {
         assert_eq!(names.iter().filter(|n| n.as_str() == "照片-01.txt").count(), 1, "不能出现重名");
     }
 
+    /// 按序号改名：扫本目录已有编号接在最大值后面；文件保留扩展名；撞名继续往后跳。
+    #[test]
+    fn rename_to_next_number_scans_directory() {
+        let dir = tmp("number-rename");
+        vault::create(&dir, "pw12345678", None).unwrap();
+        let dek = vault::unlock(&dir, "pw12345678").unwrap();
+        let mut v = store::Vault::open(dir.clone(), dek).unwrap();
+        let mut ids = Vec::new();
+        for name in ["a.jpg", "b.txt", "c.md"] {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("content of {name}")).unwrap();
+            ids.push(v.import_file("root", name, &p).unwrap().id);
+        }
+        v.save_index().unwrap();
+
+        let state = std::sync::Arc::new(state::AppState::default());
+        service::open_vault_at(&state, &dir.display().to_string()).unwrap();
+        service::unlock(&state, "pw12345678").unwrap();
+
+        // 空目录从 001 开始；文件保留原扩展名
+        let first = service::rename_to_next_number(&state, &ids[0]).unwrap();
+        assert_eq!(first.name, "001.jpg");
+        assert_eq!(first.parent, "root");
+        let second = service::rename_to_next_number(&state, &ids[1]).unwrap();
+        assert_eq!(second.name, "002.txt");
+
+        // 文件夹也参与计数（003 被文件夹占了），文件接着排 004
+        service::create_folder(&state, "root", "003").unwrap();
+        let third = service::rename_to_next_number(&state, &ids[2]).unwrap();
+        assert_eq!(third.name, "004.md", "纯数字文件夹的名字也要算进序号");
+
+        // 补零宽度跟已有数字名走：0009 之后是 0010，而不是 010
+        service::rename_entry(&state, &ids[2], "0009.md").unwrap();
+        // 源文件必须放在库目录之外：导入会跳过库自己目录里的文件
+        let src = tmp("number-rename-src");
+        let p = src.join("d.png");
+        std::fs::write(&p, b"png bytes").unwrap();
+        service::import_paths(&state, &[p.display().to_string()], "root").unwrap();
+        let four = service::list_dir(&state, "root")
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "d.png")
+            .expect("d.png 应已导入")
+            .id;
+        let fourth = service::rename_to_next_number(&state, &four).unwrap();
+        assert_eq!(fourth.name, "0010.png");
+
+        // 非数字名字不参与计数，也不会撞名
+        let names: Vec<String> =
+            service::list_dir(&state, "root").unwrap().into_iter().map(|e| e.name).collect();
+        assert!(names.contains(&"001.jpg".to_string()));
+        assert!(names.contains(&"0010.png".to_string()));
+        assert!(!names.contains(&"005.png".to_string()));
+    }
+
+    /// 文件夹树：「移动到…」的目标列表按树序展开，根永远第一项，路径带全。
+    #[test]
+    fn folder_tree_lists_nested_paths() {
+        let dir = tmp("folder-tree");
+        vault::create(&dir, "pw12345678", None).unwrap();
+        let dek = vault::unlock(&dir, "pw12345678").unwrap();
+        let mut v = store::Vault::open(dir.clone(), dek).unwrap();
+        let a = v.create_folder("root", "资料").unwrap();
+        let b = v.create_folder(&a.id, "2024").unwrap();
+        v.save_index().unwrap();
+
+        let state = std::sync::Arc::new(state::AppState::default());
+        service::open_vault_at(&state, &dir.display().to_string()).unwrap();
+        service::unlock(&state, "pw12345678").unwrap();
+
+        let tree = service::list_folder_tree(&state).unwrap();
+        assert_eq!(tree[0].id, "root");
+        assert_eq!(tree[0].depth, 0);
+        let inner = tree.iter().find(|f| f.id == b.id).expect("子文件夹要在树里");
+        assert_eq!(inner.parent, a.id);
+        assert_eq!(inner.depth, 2);
+        assert_eq!(inner.path, "全部文件 / 资料 / 2024");
+
+        // 删除父文件夹后整棵子树都该从目标列表消失
+        service::delete_entry(&state, &a.id).unwrap();
+        let tree = service::list_folder_tree(&state).unwrap();
+        assert_eq!(tree.len(), 1, "回收站里的文件夹不能再当移动目标");
+    }
+
+    /// 移动到其他目录：目标重名自动让位，位置变了 parent 跟着变。
+    #[test]
+    fn move_entry_changes_parent() {
+        let dir = tmp("move-parent");
+        vault::create(&dir, "pw12345678", None).unwrap();
+        let dek = vault::unlock(&dir, "pw12345678").unwrap();
+        let mut v = store::Vault::open(dir.clone(), dek).unwrap();
+        let dest = v.create_folder("root", "收件箱").unwrap();
+        let p = dir.join("note.txt");
+        std::fs::write(&p, b"note").unwrap();
+        let f = v.import_file("root", "note.txt", &p).unwrap();
+        v.save_index().unwrap();
+
+        let state = std::sync::Arc::new(state::AppState::default());
+        service::open_vault_at(&state, &dir.display().to_string()).unwrap();
+        service::unlock(&state, "pw12345678").unwrap();
+
+        let moved = service::move_entry(&state, &f.id, &dest.id).unwrap();
+        assert_eq!(moved.parent, dest.id);
+        assert_eq!(service::list_dir(&state, &dest.id).unwrap().len(), 1);
+        let root = service::list_dir(&state, "root").unwrap();
+        assert!(root.iter().all(|e| e.id != f.id), "根目录不应再有这个文件");
+        assert_eq!(root.len(), 1, "根目录只剩目标文件夹");
+
+        // 不能把文件夹移进自己的子目录
+        assert!(service::move_entry(&state, &dest.id, &dest.id).is_err());
+    }
+
     /// 已有库补第二口令：第二口令进的是独立空库，主库内容不受影响。
     #[test]
     fn add_second_password_to_existing_vault() {

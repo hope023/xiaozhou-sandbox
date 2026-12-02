@@ -169,6 +169,7 @@ mod tests {
     fn entry(name: &str, kind: &str, size: u64, modified_at: i64) -> EntryView {
         EntryView {
             id: name.to_string(),
+            parent: "root".into(),
             name: name.to_string(),
             kind: kind.to_string(),
             mime: String::new(),

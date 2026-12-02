@@ -207,6 +207,47 @@ fn kittest_folder_actions_visible() {
 
 
 
+/// 「移动到…」：弹窗能开、能选目标，点确认后文件真的换了目录并关窗。
+#[test]
+fn kittest_move_dialog_moves_file() {
+    let dir = setup_vault("movedlg");
+    let (mut harness, state) = make_app(dir);
+
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+
+    let dest = service::create_folder(&state, "root", "收件箱").unwrap();
+    let file = service::list_dir(&state, "root")
+        .unwrap()
+        .into_iter()
+        .find(|e| e.name == "hello.txt")
+        .expect("测试库里应有 hello.txt");
+    harness.state_mut().select(Some(file.clone()));
+    harness.run_steps(3);
+
+    // 检查器里的图标按钮没有文字标签，这里直接走打开弹窗的那条路径
+    harness.state_mut().open_move_dialog(&file);
+    harness.run_steps(3);
+    assert!(harness.query(By::new().label("移动到…")).is_some(), "移动弹窗应已打开");
+    let img = harness.render().expect("render move dialog");
+    img.save("target/kittest-move.png").expect("save png");
+
+    // 选目标（列表里同名节点不止一个，直接写状态更稳），再点确认
+    harness.state_mut().moving.as_mut().unwrap().target = Some(dest.id.clone());
+    harness.run_steps(2);
+    harness.get(By::new().label("移动到这里")).click();
+    harness.run_steps(5);
+
+    assert!(harness.state().moving.is_none(), "移动成功后弹窗应关闭");
+    let in_dest = service::list_dir(&state, &dest.id).unwrap();
+    assert_eq!(in_dest.len(), 1, "文件应已进入目标文件夹");
+    assert_eq!(in_dest[0].name, "hello.txt");
+}
+
 /// 回归：设置页点「保存设置」不能闪退。
 /// 原来保存动作在底部条里就执行，把 settings_draft 清空了，
 /// 而下面的滚动区还在 clone().unwrap() 它——release 是 panic=abort，直接进程消失。
