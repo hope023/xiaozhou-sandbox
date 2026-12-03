@@ -69,39 +69,10 @@ impl App {
         {
             // ── 头部：标题/改名 + 操作按钮 ──
             ui.horizontal(|ui| {
-                    if self.renaming {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.rename_draft)
-                                .desired_width(260.0)
-                                .font(egui::TextStyle::Name("H2".into())),
-                        );
-                        // 只抢一次焦点：每帧抢会顺带 interrupt_ime()，
-                        // 输入法组合被逐帧打断，中文（拼音）根本拼不完。
-                        if self.rename_focus_pending {
-                            resp.request_focus();
-                            self.rename_focus_pending = false;
-                            // 焦点真正落到输入框的这一帧，再确认一次输入法可用：
-                            // 点「重命名」时 hwnd 可能还没拿到，begin_rename 里那次
-                            // 补救不一定生效；这里补上就不会出现「点开了却打不了字」。
-                            if let Some(h) = self.hwnd {
-                                crate::service::ensure_ime_available(h);
-                            }
-                        }
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            self.commit_rename(&e.id);
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            self.renaming = false;
-                        }
-                        if widgets::ghost_button(ui, "确定").clicked() {
-                            self.commit_rename(&e.id);
-                        }
-                    } else {
-                        ui.label(egui::RichText::new(e.name.as_str()).size(17.0).color(theme::TEXT).strong());
-                        if e.kind == "file" {
-                            chip(ui, &e.mime);
-                        }
-                    }
+                ui.label(egui::RichText::new(e.name.as_str()).size(17.0).color(theme::TEXT).strong());
+                if e.kind == "file" {
+                    chip(ui, &e.mime);
+                }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // 右上角：这份内容在库里还有没有别的副本
@@ -126,7 +97,7 @@ impl App {
                                     Some(widgets::Confirm::delete_folder(e.id.clone(), &e.name));
                             }
                             if widgets::icon_button(ui, Icon::Edit, "重命名").clicked() {
-                                self.begin_rename(&e.name);
+                                self.open_rename_one(e);
                             }
                             if widgets::icon_button(
                                 ui,
@@ -146,7 +117,7 @@ impl App {
                             self.confirm = Some(widgets::Confirm::delete_entry(e.id.clone(), &e.name));
                         }
                         if widgets::icon_button(ui, Icon::Edit, "重命名").clicked() {
-                            self.begin_rename(&e.name);
+                            self.open_rename_one(e);
                         }
                         if widgets::icon_button(
                             ui,
@@ -884,27 +855,6 @@ impl App {
                 self.notify(format!("已改名为「{name}」"));
             }
             Err(e) => self.notify(format!("按序号改名失败：{e}")),
-        }
-    }
-
-    fn commit_rename(&mut self, id: &str) {
-        let name = self.rename_draft.trim().to_string();
-        self.renaming = false;
-        if name.is_empty() {
-            return;
-        }
-        match crate::service::rename_entry(&self.state, id, &name) {
-            Ok(v) => {
-                if let Some(s) = self.selected.as_mut() {
-                    if s.id == v.id {
-                        *s = v;
-                    }
-                }
-                self.need_list = true;
-                // 提示里带文件名，改名后要刷一下
-                self.invalidate_duplicates();
-            }
-            Err(e) => self.notify(format!("重命名失败：{e}")),
         }
     }
 

@@ -4,7 +4,7 @@
 //! → 编辑器 800ms 自动保存 → 处理拖拽导入 / Ctrl+K → 刷新状态与列表 → 渲染。
 
 mod about;
-mod batch_rename;
+mod rename_dialog;
 mod file_list;
 mod ime_engine;
 mod inspector;
@@ -212,8 +212,8 @@ pub struct App {
 
     pub toast: Option<Toast>,
     pub confirm: Option<Confirm>,
-    /// 批量重命名弹窗（当前文件夹）。`None` = 关闭。
-    pub batch: Option<batch_rename::BatchRenameState>,
+    /// 重命名弹窗（单个或批量）。`None` = 关闭。
+    pub rename: Option<rename_dialog::RenameState>,
     /// 「移动到…」弹窗。`None` = 关闭。
     pub moving: Option<move_dialog::MoveDialog>,
 
@@ -277,15 +277,6 @@ pub struct App {
     /// 关于窗口是否打开
     pub about_open: bool,
 
-    // 检查器改名状态
-    pub renaming: bool,
-    pub rename_draft: String,
-    /// 刚进入改名，下一帧把焦点交给输入框（只抢一次）。
-    ///
-    /// 不能每帧都 request_focus()：它会顺带 interrupt_ime()，而
-    /// egui-winit 收到后每帧都会 set_ime_allowed(false/true) 重置输入法，
-    /// 结果是拼音永远拼不完——英文能打、中文打不进去。
-    pub rename_focus_pending: bool,
 }
 
 impl App {
@@ -309,7 +300,7 @@ impl App {
             selected: None,
             toast: None,
             confirm: None,
-            batch: None,
+            rename: None,
             moving: None,
             panel: None,
             settings_draft: None,
@@ -355,9 +346,6 @@ impl App {
             lock_second: String::new(),
             lock_second_open: false,
             about_open: false,
-            renaming: false,
-            rename_draft: String::new(),
-            rename_focus_pending: false,
         }
     }
 
@@ -493,7 +481,6 @@ impl App {
         if self.editor.as_ref().is_some_and(|ed| ed.dirty) {
             self.flush_editor();
         }
-        self.renaming = false;
         self.park_active();
         self.active = idx;
         self.load_active();
@@ -514,7 +501,6 @@ impl App {
             self.video = VideoState::default();
             self.dup = DupState::default();
             self.dup_rx = None;
-            self.renaming = false;
             return;
         }
         if closing_active {
@@ -639,7 +625,7 @@ impl App {
         self.entries.clear();
         self.panel = None;
         self.confirm = None;
-        self.batch = None;
+        self.rename = None;
         self.moving = None;
         self.invalidate_duplicates();
         self.image.texture = None;
@@ -675,29 +661,6 @@ impl App {
             }
             Err(e) => self.notify(format!("导入失败：{e}")),
         }
-    }
-
-    /// 进入改名：把原名填进输入框，并标记下一帧抢一次焦点。
-    /// 焦点只能抢一次（见 `rename_focus_pending` 的注释）。
-    ///
-    /// 改名框是**系统输入法**的输入框（不是隐私输入的自绘组件），所以进门
-    /// 第一件事是把输入法还回来：隐私输入如果还在开着（改文本文件时点重命名
-    /// 就会这样），每帧的 `keep_ime_off` 会把输入法摁成英文——表现就是
-    /// 「英文能打、拼音打不进去」。历史遗留的解绑状态也一并在这里重建。
-    pub fn begin_rename(&mut self, name: &str) {
-        if self.privacy_on {
-            self.exit_privacy_mode();
-        }
-        if let Some(h) = self.hwnd {
-            service::ensure_ime_available(h);
-        }
-        // 显式打开 IME：egui 只在焦点变化时才发这条命令，
-        // 而焦点变化与「输入法被外部改掉」并不同步，这里补一次才稳。
-        self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::IMEAllowed(true));
-        self.renaming = true;
-        self.rename_draft = name.to_string();
-        self.rename_focus_pending = true;
     }
 
     /// 查重：选中文件后在后台算「这份内容在库里还有没有别的副本」。
@@ -1087,7 +1050,7 @@ impl App {
             }
         }
 
-        self.show_batch_rename(ctx);
+        self.show_rename_dialog(ctx);
         self.show_move_dialog(ctx);
     }
 

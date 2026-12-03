@@ -440,15 +440,10 @@ fn kittest_rename_accepts_chinese() {
         .into_iter()
         .find(|e| e.name == "hello.txt")
         .expect("hello.txt 应该在根目录");
-    harness.state_mut().selected = Some(entry);
+    harness.state_mut().selected = Some(entry.clone());
     harness.run_steps(2);
-    harness.state_mut().begin_rename("hello.txt");
-    harness.run_steps(2);
-
-    assert!(
-        !harness.state().rename_focus_pending,
-        "焦点标记应该在首帧就用掉，否则会逐帧打断输入法"
-    );
+    harness.state_mut().open_rename_one(&entry);
+    harness.run_steps(3);
     // 真正的回归点：这一帧不该再请求打断输入法组合。
     // 每帧 request_focus() → interrupt_ime() → egui-winit 每帧
     // set_ime_allowed(false/true)，拼音组合被反复清掉，中文就打不进来。
@@ -466,10 +461,28 @@ fn kittest_rename_accepts_chinese() {
     ));
     harness.run_steps(2);
 
-    let draft = harness.state().rename_draft.clone();
+    let draft = harness
+        .state()
+        .rename
+        .as_ref()
+        .and_then(|r| r.drafts[0].clone())
+        .unwrap_or_default();
     assert!(
         draft.contains("季度报告"),
         "中文应能进入改名框，实际：{draft:?}"
+    );
+
+    // 单个改名和批量改名是同一个弹窗：点「应用」就落库
+    harness.get(By::new().label_contains("应用（改名")).click();
+    harness.run_steps(3);
+    let names: Vec<String> = service::list_dir(&state, "root")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert!(
+        names.iter().any(|n| n.contains("季度报告")),
+        "改好的中文文件名应落库，实际：{names:?}"
     );
 }
 
@@ -493,9 +506,9 @@ fn kittest_rename_folder_accepts_chinese() {
     let folder = service::create_folder(&state, "root", "归档").unwrap();
     harness.state_mut().selected = Some(folder.clone());
     harness.run_steps(2);
-    harness.state_mut().begin_rename("归档");
-    harness.run_steps(2);
-    assert!(harness.state().renaming, "文件夹应进入改名状态");
+    harness.state_mut().open_rename_one(&folder);
+    harness.run_steps(3);
+    assert!(harness.state().rename.is_some(), "文件夹也应打开重命名弹窗");
 
     // 改名框不该逐帧打断输入法组合
     let interrupted = harness
@@ -511,12 +524,17 @@ fn kittest_rename_folder_accepts_chinese() {
         egui::ImeEvent::Commit("季度资料".into()),
     ));
     harness.run_steps(2);
+    let draft = harness
+        .state()
+        .rename
+        .as_ref()
+        .and_then(|r| r.drafts[0].clone())
+        .unwrap_or_default();
     assert!(
-        harness.state().rename_draft.contains("季度资料"),
-        "中文应能进入文件夹改名框，实际：{:?}",
-        harness.state().rename_draft
+        draft.contains("季度资料"),
+        "中文应能进入文件夹改名框，实际：{draft:?}"
     );
-    harness.key_press(egui::Key::Enter);
+    harness.get(By::new().label_contains("应用（改名")).click();
     harness.run_steps(3);
 
     let names: Vec<String> = service::list_dir(&state, "root")

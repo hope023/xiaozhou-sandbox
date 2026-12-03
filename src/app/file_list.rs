@@ -104,8 +104,10 @@ impl App {
                     if self.nav == Nav::Dir && widgets::icon_button(ui, Icon::FolderPlus, "新建文件夹").clicked() {
                         self.new_folder();
                     }
-                    if self.nav == Nav::Dir && widgets::icon_button(ui, Icon::Edit, "批量重命名当前文件夹").clicked() {
-                        self.open_batch_rename();
+                    if self.nav == Nav::Dir
+                        && widgets::icon_button(ui, Icon::Edit, "重命名（单个或批量）").clicked()
+                    {
+                        self.open_rename_list();
                     }
                     if self.nav == Nav::Dir && widgets::icon_button(ui, Icon::Upload, "导入文件（也可拖进来）").clicked() {
                         if let Some(paths) = rfd::FileDialog::new().pick_files() {
